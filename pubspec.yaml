@@ -1,0 +1,95 @@
+name: travel_planner
+description: "Aplikasi Perencana Perjalanan Flutter + Firebase."
+publish_to: 'none'
+version: 2.0.0+1
+
+environment:
+  sdk: ^3.13.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  provider: ^6.1.5+1
+  firebase_core: ^5.2.0
+  firebase_auth: ^7.1.0
+  cloud_firestore: ^7.2.0
+  intl: ^0.20.3
+  image: ^4.13.1
+  http: ^1.6.0
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
+  pdf: ^3.13.1
+  printing: ^5.15.1
+  file_picker: ^13.4.1
+  shared_preferences: ^2.5.6
+  url_launcher: ^6.3.3
+  flutter_native_splash: ^2.4.8
+  google_sign_in: ^7.2.0
+  firebase_ai: ^5.2.0
+  firebase_app_check: ^0.5.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/fonts/OFL.txt
+    - assets/branding/logo.png
+    - assets/branding/logo_mark_white.png
+    - assets/branding/logo_mark_blue.png
+    - assets/branding/logo_icon_solid.png
+    - assets/branding/splash_wordmark_white.png
+
+  fonts:
+    - family: Nunito
+      fonts:
+        - asset: assets/fonts/Nunito.ttf
+    - family: DMSans
+      fonts:
+        - asset: assets/fonts/DMSans.ttf
+    - family: Figtree
+      fonts:
+        - asset: assets/fonts/Figtree-Bold.ttf
+
+flutter_native_splash:
+  color: "#0B57D0"
+  color_dark: "#0B57D0"
+  image: assets/branding/logo_mark_white.png
+  image_dark: assets/branding/logo_mark_white.png
+  branding: assets/branding/splash_wordmark_white.png
+  branding_dark: assets/branding/splash_wordmark_white.png
+  branding_mode: bottom
+  branding_bottom_padding: 48
+  android: true
+  ios: true
+  web: true
+  android_12:
+    color: "#0B57D0"
+    color_dark: "#0B57D0"
+    image: assets/branding/logo_mark_white.png
+    image_dark: assets/branding/logo_mark_white.png
+    branding: assets/branding/splash_wordmark_white.png
+    branding_dark: assets/branding/splash_wordmark_white.png
+    branding_bottom_padding: 48
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/branding/logo_icon_solid.png"
+  adaptive_icon_background: "#0B57D0"
+  adaptive_icon_foreground: "assets/branding/logo_mark_white.png"
+  remove_alpha_ios: true
+  background_color_ios: "#0B57D0"
+  web:
+    generate: true
+    image_path: "assets/branding/logo_icon_solid.png"
+    background_color: "#0B57D0"
+    theme_color: "#0B57D0"
