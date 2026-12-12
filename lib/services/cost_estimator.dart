@@ -30,6 +30,35 @@ class CostRange {
   int get hashCode => Object.hash(min, max);
 }
 
+/// Harga tiket PP asli yang diisi langsung oleh pengguna.
+class TransportPriceOverride {
+  const TransportPriceOverride({
+    required this.perPerson,
+    required this.enteredAt,
+  });
+
+  final int perPerson;
+  final DateTime enteredAt;
+
+  Map<String, dynamic> toMap() => {
+        'perPerson': perPerson,
+        'enteredAt': enteredAt.toIso8601String(),
+      };
+
+  static TransportPriceOverride? fromMap(Object? raw) {
+    if (raw is! Map) return null;
+    final pp = (raw['perPerson'] as num?)?.round();
+    if (pp == null || pp <= 0) return null;
+    final enteredRaw = raw['enteredAt'] as String?;
+    final enteredAt =
+        enteredRaw != null ? DateTime.tryParse(enteredRaw) : null;
+    return TransportPriceOverride(
+      perPerson: pp,
+      enteredAt: enteredAt ?? DateTime.now(),
+    );
+  }
+}
+
 /// Masukan komponen biaya satuan dari respons AI untuk dihitung oleh [CostEstimator].
 class CostEstimateInput {
   const CostEstimateInput({
@@ -41,6 +70,7 @@ class CostEstimateInput {
     required this.mealPerPersonPerDay,
     required this.localTransportPerDayPerGroup,
     required this.activityTicketsPerPerson,
+    this.transportOverride,
   });
 
   final int travelers;
@@ -51,6 +81,7 @@ class CostEstimateInput {
   final CostRange mealPerPersonPerDay;
   final CostRange localTransportPerDayPerGroup;
   final List<CostRange> activityTicketsPerPerson;
+  final TransportPriceOverride? transportOverride;
 }
 
 /// Rincian komponen biaya hasil perhitungan [CostEstimator].
@@ -123,6 +154,7 @@ class CostBreakdown {
         'days': days,
         'nights': nights,
         'rooms': rooms,
+        'activityTicketSumPerPerson': activityTicketSumPerPerson.toMap(),
         'components': {
           'roundTripTicket': roundTripTicket.toMap(),
           'accommodation': accommodation.toMap(),
@@ -189,9 +221,17 @@ abstract final class CostEstimator {
     final m = input.nights;
     final r = roomsForTravelers(n);
 
+    final override = input.transportOverride;
+    if (override != null && override.perPerson <= 0) {
+      throw const FormatException('Harga tiket PP harus lebih dari 0.');
+    }
+    final effectiveTransportPerPerson = override != null
+        ? CostRange(min: override.perPerson, max: override.perPerson)
+        : input.transportPerPerson;
+
     final ticketPP = CostRange(
-      min: input.transportPerPerson.min * n,
-      max: input.transportPerPerson.max * n,
+      min: effectiveTransportPerPerson.min * n,
+      max: effectiveTransportPerPerson.max * n,
     );
     final stay = CostRange(
       min: input.stayPerRoomNight.min * m * r,
@@ -243,7 +283,7 @@ abstract final class CostEstimator {
       days: d,
       nights: m,
       rooms: r,
-      transportPerPerson: input.transportPerPerson,
+      transportPerPerson: effectiveTransportPerPerson,
       stayPerRoomNight: input.stayPerRoomNight,
       mealPerPersonPerDay: input.mealPerPersonPerDay,
       localTransportPerDayPerGroup: input.localTransportPerDayPerGroup,
@@ -258,5 +298,71 @@ abstract final class CostEstimator {
       total: total,
       perPerson: perPerson,
     );
+  }
+
+  /// Menghitung ulang map `estimate` yang tersimpan di Firestore saat pengguna
+  /// mengisi atau menghapus `estimate.transport.override`.
+  static Map<String, dynamic> applyTransportOverrideToEstimateMap(
+    Map<String, dynamic> estimate, {
+    required TransportPriceOverride? override,
+  }) {
+    final next = Map<String, dynamic>.from(estimate);
+    final rawTransport = estimate['transport'];
+    final transport = rawTransport is Map
+        ? Map<String, dynamic>.from(rawTransport)
+        : <String, dynamic>{};
+
+    if (override != null) {
+      transport['override'] = override.toMap();
+    } else {
+      transport.remove('override');
+    }
+    next['transport'] = transport;
+
+    final travelers = math.max(1, (estimate['travelers'] as num?)?.round() ?? 1);
+    final days = math.max(1, (estimate['days'] as num?)?.round() ?? 1);
+    final nights = math.max(0, (estimate['nights'] as num?)?.round() ?? (days - 1));
+
+    final aiTransportMin = (transport['perPersonMin'] as num?)?.round() ?? 0;
+    final aiTransportMax = (transport['perPersonMax'] as num?)?.round() ?? 0;
+    final stayRange = CostRange.fromMap(estimate['stayPerRoomNight']) ??
+        const CostRange(min: 0, max: 0);
+    final mealRange = CostRange.fromMap(estimate['mealPerPersonPerDay']) ??
+        const CostRange(min: 0, max: 0);
+    final localRange =
+        CostRange.fromMap(estimate['localTransportPerDayPerGroup']) ??
+            const CostRange(min: 0, max: 0);
+
+    var actUnit = CostRange.fromMap(estimate['activityTicketSumPerPerson']);
+    if (actUnit == null) {
+      final components = estimate['components'];
+      final actTotal = components is Map
+          ? CostRange.fromMap(components['activities'])
+          : null;
+      actUnit = actTotal != null
+          ? CostRange(
+              min: (actTotal.min / travelers).round(),
+              max: (actTotal.max / travelers).round(),
+            )
+          : const CostRange(min: 0, max: 0);
+    }
+
+    final recalculated = calculate(
+      CostEstimateInput(
+        travelers: travelers,
+        days: days,
+        nights: nights,
+        transportPerPerson: CostRange(min: aiTransportMin, max: aiTransportMax),
+        stayPerRoomNight: stayRange,
+        mealPerPersonPerDay: mealRange,
+        localTransportPerDayPerGroup: localRange,
+        activityTicketsPerPerson: [actUnit],
+        transportOverride: override,
+      ),
+    );
+
+    next.addAll(recalculated.toMap());
+    next['transport'] = transport;
+    return next;
   }
 }

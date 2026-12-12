@@ -17,6 +17,179 @@ import '../../widgets/glass_tokens.dart';
 import '../../widgets/stitch_ui.dart';
 import '../trips/trip_detail_screen.dart';
 
+/// Hasil dari bottom sheet "Isi harga asli" untuk tiket PP per orang.
+class TicketOverrideAction {
+  const TicketOverrideAction.save(this.perPerson) : isDelete = false;
+  const TicketOverrideAction.delete()
+      : perPerson = null,
+        isDelete = true;
+
+  final int? perPerson;
+  final bool isDelete;
+}
+
+/// Membuka tautan cek harga tiket PP lewat aplikasi eksternal.
+Future<void> launchTicketSearch(
+  BuildContext context, {
+  required String mode,
+  required String originCity,
+  required String destination,
+  required DateTime startDate,
+  required DateTime endDate,
+}) async {
+  final uri = AutoPlanService.ticketSearchUri(
+    mode: mode,
+    originCity: originCity,
+    destination: destination,
+    startDate: startDate,
+    endDate: endDate,
+  );
+  try {
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!launched && context.mounted) {
+      showSnack(context, 'Tidak dapat membuka tautan pencarian tiket.');
+    }
+  } catch (_) {
+    if (context.mounted) {
+      showSnack(context, 'Tidak dapat membuka tautan pencarian tiket.');
+    }
+  }
+}
+
+/// Bottom sheet dengan satu isian rupiah "Harga PP per orang" + tombol Hapus bila ada override.
+Future<TicketOverrideAction?> showTicketPriceOverrideSheet(
+  BuildContext context, {
+  required int? initialPerPerson,
+}) {
+  return showStitchBottomSheet<TicketOverrideAction>(
+    context: context,
+    builder: (_) => _TicketPriceOverrideSheet(
+      initialPerPerson: initialPerPerson,
+    ),
+  );
+}
+
+class _TicketPriceOverrideSheet extends StatefulWidget {
+  const _TicketPriceOverrideSheet({required this.initialPerPerson});
+
+  final int? initialPerPerson;
+
+  @override
+  State<_TicketPriceOverrideSheet> createState() =>
+      _TicketPriceOverrideSheetState();
+}
+
+class _TicketPriceOverrideSheetState extends State<_TicketPriceOverrideSheet> {
+  late final TextEditingController _ctrl;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(
+      text: widget.initialPerPerson != null && widget.initialPerPerson! > 0
+          ? formatThousands(widget.initialPerPerson!)
+          : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final parsed = parseRupiahInt(_ctrl.text);
+    if (parsed <= 0) {
+      setState(() => _errorText = 'Masukkan angka positif lebih dari Rp 0.');
+      return;
+    }
+    Navigator.pop(context, TicketOverrideAction.save(parsed));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final hasExisting =
+        widget.initialPerPerson != null && widget.initialPerPerson! > 0;
+
+    return SheetScaffold(
+      title: 'Isi harga asli',
+      children: [
+        StitchSegmentedList(
+          children: [
+            StitchModalFieldRow(
+              label: 'Harga PP per orang',
+              child: TextField(
+                controller: _ctrl,
+                autofocus: true,
+                textAlign: TextAlign.end,
+                keyboardType: TextInputType.number,
+                inputFormatters: const [RupiahInputFormatter()],
+                onChanged: (_) {
+                  if (_errorText != null) setState(() => _errorText = null);
+                },
+                onSubmitted: (_) => _save(),
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  filled: false,
+                  contentPadding: EdgeInsets.zero,
+                  border: InputBorder.none,
+                  prefixText: 'Rp ',
+                  hintText: '1.500.000',
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_errorText != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _errorText!,
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.error),
+          ),
+        ],
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            if (hasExisting)
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: scheme.error,
+                  minimumSize: const Size(48, 48),
+                ),
+                onPressed: () =>
+                    Navigator.pop(context, const TicketOverrideAction.delete()),
+                child: const Text('Hapus'),
+              ),
+            const Spacer(),
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+              ),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Batal'),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(48, 48),
+              ),
+              onPressed: _save,
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 /// Layar pratinjau penuh hasil rencana AI sebelum disimpan sebagai trip.
 class AutoPlanPreviewScreen extends StatefulWidget {
   const AutoPlanPreviewScreen({
@@ -54,6 +227,7 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
   late final List<String> _excluded;
 
   final Set<String> _expandedRows = {};
+  TransportPriceOverride? _transportOverride;
   bool _budgetEditedManually = false;
   bool _regenerating = false;
   bool _saving = false;
@@ -70,12 +244,16 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
 
   int get _nights => math.max(0, _durationDays - 1);
 
-  CostBreakdown get _breakdown => _plan.recalculateCost(_activities);
+  CostBreakdown get _breakdown => _plan.recalculateCost(
+        _activities,
+        transportOverride: _transportOverride,
+      );
 
   @override
   void initState() {
     super.initState();
     _plan = widget.initialPlan;
+    _transportOverride = widget.initialPlan.transport.override;
     _activities = List<AutoPlanActivity>.from(widget.initialPlan.activities);
     _checklist = List<String>.from(widget.initialPlan.checklist);
     _excluded = List<String>.from(widget.excludeDestinations);
@@ -83,7 +261,7 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
       _excluded.add(_plan.destination);
     }
     _budgetCtrl = TextEditingController(
-      text: formatThousands(_plan.costBreakdown.suggestedBudget),
+      text: formatThousands(_breakdown.suggestedBudget),
     );
   }
 
@@ -140,6 +318,7 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
       }
       setState(() {
         _plan = res;
+        _transportOverride = res.transport.override;
         _activities = List<AutoPlanActivity>.from(res.activities);
         _checklist = List<String>.from(res.checklist);
         _budgetEditedManually = false;
@@ -159,19 +338,34 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
     }
   }
 
-  Future<void> _openBookingSite() async {
-    final uri = AutoPlanService.bookingHomepageForMode(_plan.transport.mode);
-    try {
-      final launched =
-          await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!launched && mounted) {
-        showSnack(context, 'Tidak dapat membuka situs pencarian tiket.');
+  Future<void> _openBookingSite() {
+    return launchTicketSearch(
+      context,
+      mode: _plan.transport.mode,
+      originCity: widget.originCity,
+      destination: _plan.destination,
+      startDate: widget.dateRange.start,
+      endDate: widget.dateRange.end,
+    );
+  }
+
+  Future<void> _editTicketOverride() async {
+    final action = await showTicketPriceOverrideSheet(
+      context,
+      initialPerPerson: _transportOverride?.perPerson,
+    );
+    if (!mounted || action == null) return;
+    setState(() {
+      if (action.isDelete) {
+        _transportOverride = null;
+      } else if (action.perPerson != null && action.perPerson! > 0) {
+        _transportOverride = TransportPriceOverride(
+          perPerson: action.perPerson!,
+          enteredAt: DateTime.now(),
+        );
       }
-    } catch (_) {
-      if (mounted) {
-        showSnack(context, 'Tidak dapat membuka situs pencarian tiket.');
-      }
-    }
+      _syncSuggestedBudgetIfUnedited();
+    });
   }
 
   Future<void> _saveAsTrip() async {
@@ -208,7 +402,11 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
       lat: matched?.lat,
       lng: matched?.lng,
       coverImageUrl: matched?.imageUrl ?? '',
-      estimate: _plan.toEstimateMap(overrideBreakdown: breakdown),
+      estimate: _plan.toEstimateMap(
+        overrideBreakdown: breakdown,
+        transportOverride: _transportOverride,
+        originCity: widget.originCity,
+      ),
     );
 
     final itineraryItems = [
@@ -616,9 +814,14 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
                     const SizedBox(height: 20),
 
                     // c. Kartu tiket PP
-                    const StitchSectionHeader(
+                    StitchSectionHeader(
                       title: 'Tiket PP',
-                      trailingText: 'perkiraan AI',
+                      trailingText: AutoPlanService.ticketSourceLabel(
+                        override: _transportOverride,
+                        isReference: tr.isReference,
+                        referenceCheckedAt: tr.referenceCheckedAt,
+                        confidence: _plan.confidence,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     GlassContainer(
@@ -677,14 +880,25 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                'Perkiraan AI / orang',
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: scheme.onSurfaceVariant),
-                              ),
                               Flexible(
                                 child: Text(
-                                  _rangeRp(tr.perPersonMin, tr.perPersonMax),
+                                  '${AutoPlanService.ticketSourceLabel(
+                                    override: _transportOverride,
+                                    isReference: tr.isReference,
+                                    referenceCheckedAt: tr.referenceCheckedAt,
+                                    confidence: _plan.confidence,
+                                  )} / orang',
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: scheme.onSurfaceVariant),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  _transportOverride != null
+                                      ? rupiah(_transportOverride!.perPerson)
+                                      : _rangeRp(
+                                          tr.perPersonMin, tr.perPersonMax),
                                   textAlign: TextAlign.end,
                                   style: theme.textTheme.labelLarge?.copyWith(
                                     fontFeatures: const [
@@ -704,12 +918,39 @@ class _AutoPlanPreviewScreenState extends State<AutoPlanPreviewScreen> {
                             ),
                           ],
                           const SizedBox(height: 12),
-                          OutlinedButton.icon(
-                            onPressed: _openBookingSite,
-                            icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                            label: const Text('Cek harga'),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                ),
+                                onPressed: _openBookingSite,
+                                icon: const Icon(Icons.open_in_new_rounded,
+                                    size: 18),
+                                label: const Text('Cek harga'),
+                              ),
+                              FilledButton.tonalIcon(
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                ),
+                                onPressed: busy ? null : _editTicketOverride,
+                                icon: const Icon(Icons.edit_outlined, size: 18),
+                                label: const Text('Isi harga asli'),
+                              ),
+                            ],
                           ),
                         ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4, top: 6),
+                      child: Text(
+                        'Harga tiket berubah dan biasanya naik mendekati tanggal berangkat.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 20),

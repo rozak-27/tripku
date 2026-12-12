@@ -41,6 +41,7 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/reference_prices.json
     - assets/fonts/OFL.txt
     - assets/branding/logo.png
     - assets/branding/logo_mark_white.png

@@ -1,7 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:travel_planner/services/auto_plan_service.dart';
 import 'package:travel_planner/services/cost_estimator.dart';
 
 void main() {
+  setUpAll(() async {
+    await initializeDateFormatting('id_ID');
+  });
+
   group('CostEstimator', () {
     test('menghitung jumlah kamar ceil(N / 2) untuk 1..10 traveler', () {
       expect(CostEstimator.roomsForTravelers(1), 1);
@@ -124,6 +130,200 @@ void main() {
             'tiket', const CostRange(min: 0, max: 0)),
         returnsNormally,
       );
+    });
+
+    test('override harga tiket PP mengganti rentang AI dan mengubah seluruh total', () {
+      const baseInput = CostEstimateInput(
+        travelers: 2,
+        days: 3,
+        nights: 2,
+        transportPerPerson: CostRange(min: 1000000, max: 1600000),
+        stayPerRoomNight: CostRange(min: 500000, max: 700000),
+        mealPerPersonPerDay: CostRange(min: 150000, max: 200000),
+        localTransportPerDayPerGroup: CostRange(min: 150000, max: 250000),
+        activityTicketsPerPerson: [CostRange(min: 50000, max: 100000)],
+      );
+
+      final withoutOverride = CostEstimator.calculate(baseInput);
+      // Tanpa override:
+      // tiket PP = 2.000.000..3.200.000
+      // stay = 1.000.000..1.400.000
+      // meal = 900.000..1.200.000
+      // local = 450.000..750.000
+      // act = 100.000..200.000
+      // subtotal = 4.450.000..6.750.000, cadangan = 445.000..675.000
+      // total = 4.895.000..7.425.000
+      expect(withoutOverride.roundTripTicket,
+          const CostRange(min: 2000000, max: 3200000));
+      expect(withoutOverride.total, const CostRange(min: 4895000, max: 7425000));
+
+      final override = TransportPriceOverride(
+        perPerson: 1250000,
+        enteredAt: DateTime(2026, 12, 12),
+      );
+      final withOverride = CostEstimator.calculate(
+        CostEstimateInput(
+          travelers: baseInput.travelers,
+          days: baseInput.days,
+          nights: baseInput.nights,
+          transportPerPerson: baseInput.transportPerPerson,
+          stayPerRoomNight: baseInput.stayPerRoomNight,
+          mealPerPersonPerDay: baseInput.mealPerPersonPerDay,
+          localTransportPerDayPerGroup: baseInput.localTransportPerDayPerGroup,
+          activityTicketsPerPerson: baseInput.activityTicketsPerPerson,
+          transportOverride: override,
+        ),
+      );
+
+      // Dengan override Rp 1.250.000 / orang (min = max):
+      // tiket PP = 2.500.000..2.500.000
+      // subtotal = 4.950.000..6.050.000, cadangan = 495.000..605.000
+      // total = 5.445.000..6.655.000, per orang = 2.722.500..3.327.500
+      expect(withOverride.transportPerPerson,
+          const CostRange(min: 1250000, max: 1250000));
+      expect(withOverride.roundTripTicket,
+          const CostRange(min: 2500000, max: 2500000));
+      expect(withOverride.subtotal, const CostRange(min: 4950000, max: 6050000));
+      expect(withOverride.contingency, const CostRange(min: 495000, max: 605000));
+      expect(withOverride.total, const CostRange(min: 5445000, max: 6655000));
+      expect(withOverride.perPerson, const CostRange(min: 2722500, max: 3327500));
+      expect(
+        withOverride.byBudgetCategory['transport'],
+        const CostRange(min: 2950000, max: 3250000),
+      );
+
+      // Uji applyTransportOverrideToEstimateMap (simpan lalu hapus override)
+      final savedMap = <String, dynamic>{
+        ...withoutOverride.toMap(),
+        'transport': {
+          'mode': 'Pesawat',
+          'perPersonMin': 1000000,
+          'perPersonMax': 1600000,
+        },
+        'stayPerRoomNight': const CostRange(min: 500000, max: 700000).toMap(),
+        'mealPerPersonPerDay': const CostRange(min: 150000, max: 200000).toMap(),
+        'localTransportPerDayPerGroup':
+            const CostRange(min: 150000, max: 250000).toMap(),
+      };
+
+      final applied = CostEstimator.applyTransportOverrideToEstimateMap(
+        savedMap,
+        override: override,
+      );
+      expect(
+        CostRange.fromMap(applied['total']),
+        const CostRange(min: 5445000, max: 6655000),
+      );
+      expect((applied['transport'] as Map)['override']['perPerson'], 1250000);
+
+      final reverted = CostEstimator.applyTransportOverrideToEstimateMap(
+        applied,
+        override: null,
+      );
+      expect(
+        CostRange.fromMap(reverted['total']),
+        const CostRange(min: 4895000, max: 7425000),
+      );
+      expect((reverted['transport'] as Map).containsKey('override'), isFalse);
+    });
+
+    test('tautan cek harga, label sumber tiket, dan pembacaan acuan JSON', () {
+      final flightUri = AutoPlanService.ticketSearchUri(
+        mode: 'Pesawat ekonomi',
+        originCity: 'Jakarta',
+        destination: 'Raja Ampat',
+        startDate: DateTime(2026, 12, 13),
+        endDate: DateTime(2026, 12, 17),
+      );
+      expect(
+        flightUri.toString(),
+        'https://www.google.com/travel/flights?q=Flights%20from%20Jakarta%20to%20Raja%20Ampat%20on%202026-12-13%20through%202026-12-17',
+      );
+
+      final trainUri = AutoPlanService.ticketSearchUri(
+        mode: 'Kereta api',
+        originCity: 'Jakarta',
+        destination: 'Yogyakarta',
+        startDate: DateTime(2026, 12, 13),
+        endDate: DateTime(2026, 12, 17),
+      );
+      expect(trainUri.host, 'www.google.com');
+      expect(trainUri.path, '/search');
+      expect(trainUri.queryParameters['q'], contains('tiket Kereta api Jakarta ke Yogyakarta'));
+
+      expect(
+        AutoPlanService.ticketSourceLabel(
+          override: TransportPriceOverride(
+            perPerson: 1500000,
+            enteredAt: DateTime(2026, 12, 12),
+          ),
+          isReference: true,
+          referenceCheckedAt: '2026-12-01',
+          confidence: 'rendah',
+        ),
+        'Harga dari kamu - 12 Des 2026',
+      );
+      expect(
+        AutoPlanService.ticketSourceLabel(
+          override: null,
+          isReference: true,
+          referenceCheckedAt: '2026-12-01',
+          confidence: 'rendah',
+        ),
+        'Acuan - dicek 1 Des 2026',
+      );
+      expect(
+        AutoPlanService.ticketSourceLabel(
+          override: null,
+          isReference: false,
+          referenceCheckedAt: null,
+          confidence: 'sedang',
+        ),
+        'Perkiraan AI',
+      );
+      expect(
+        AutoPlanService.ticketSourceLabel(
+          override: null,
+          isReference: false,
+          referenceCheckedAt: null,
+          confidence: 'rendah',
+        ),
+        'Perkiraan kasar',
+      );
+
+      const sampleRef = '''
+      {
+        "Jakarta->Raja Ampat": {
+          "perPersonMin": null,
+          "perPersonMax": null,
+          "mode": "pesawat",
+          "checkedAt": null
+        },
+        "Jakarta->Bandung": {
+          "perPersonMin": 300000,
+          "perPersonMax": 500000,
+          "mode": "kereta",
+          "checkedAt": "2026-12-10"
+        }
+      }
+      ''';
+      expect(
+        AutoPlanService.parseReferencePriceFromJson(
+          sampleRef,
+          originCity: 'Jakarta',
+          destination: 'Raja Ampat',
+        ),
+        isNull,
+      );
+      final bdg = AutoPlanService.parseReferencePriceFromJson(
+        sampleRef,
+        originCity: 'jakarta',
+        destination: 'Bandung',
+      );
+      expect(bdg, isNotNull);
+      expect(bdg!.perPersonMin, 300000);
+      expect(bdg.perPersonMax, 500000);
+      expect(bdg.checkedAt, '2026-12-10');
     });
   });
 }

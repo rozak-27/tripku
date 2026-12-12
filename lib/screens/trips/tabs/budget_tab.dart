@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../models/trip.dart';
 import '../../../models/trip_items.dart';
+import '../../../services/auto_plan_service.dart';
 import '../../../services/cost_estimator.dart';
 import '../../../services/split_bill_service.dart';
 import '../../../services/trip_repository.dart';
@@ -14,6 +15,7 @@ import '../../../widgets/common.dart';
 import '../../../widgets/glass_tokens.dart';
 import '../../../widgets/add_trip_sheet.dart';
 import '../../../widgets/stitch_ui.dart';
+import '../../home/auto_plan_flow_screen.dart';
 
 Future<void> openExpenseFormSheet(
   BuildContext context, {
@@ -298,12 +300,72 @@ class _CategoryEstimateList extends StatelessWidget {
     'other',
   ];
 
+  String _rangeLabel(CostRange range) {
+    if (range.min == range.max) return rupiah(range.min);
+    return '${rupiah(range.min)} - ${rupiah(range.max)}';
+  }
+
+  Future<void> _editTicketOverride(
+    BuildContext context,
+    Map<String, dynamic> estimate,
+    TransportPriceOverride? currentOverride,
+  ) async {
+    final action = await showTicketPriceOverrideSheet(
+      context,
+      initialPerPerson: currentOverride?.perPerson,
+    );
+    if (!context.mounted || action == null) return;
+
+    final nextOverride = action.isDelete
+        ? null
+        : (action.perPerson != null && action.perPerson! > 0
+            ? TransportPriceOverride(
+                perPerson: action.perPerson!,
+                enteredAt: DateTime.now(),
+              )
+            : currentOverride);
+
+    final updatedEstimate = CostEstimator.applyTransportOverrideToEstimateMap(
+      estimate,
+      override: nextOverride,
+    );
+    try {
+      await context.repo.saveTrip(trip.copyWith(estimate: updatedEstimate));
+    } catch (_) {
+      if (context.mounted) {
+        showSnack(context, 'Gagal menyimpan harga tiket. Coba lagi.');
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final raw = trip.estimate?['byCategory'];
-    if (raw is! Map) return const SizedBox.shrink();
+    final estimate = trip.estimate;
+    final raw = estimate?['byCategory'];
+    if (estimate == null || raw is! Map) return const SizedBox.shrink();
+
+    final rawTransport = estimate['transport'];
+    final transportMap = rawTransport is Map
+        ? Map<String, dynamic>.from(rawTransport)
+        : null;
+    final transportOverride = transportMap != null
+        ? TransportPriceOverride.fromMap(transportMap['override'])
+        : null;
+    final isReference = transportMap?['isReference'] == true;
+    final referenceCheckedAt = transportMap?['referenceCheckedAt'] as String?;
+    final confidence = (estimate['confidence'] as String? ?? 'sedang').trim();
+    final transportMode =
+        (transportMap?['mode'] as String? ?? 'pesawat').trim();
+    final originCity = (estimate['originCity'] as String? ?? '').trim();
+
+    final ticketSource = AutoPlanService.ticketSourceLabel(
+      override: transportOverride,
+      isReference: isReference,
+      referenceCheckedAt: referenceCheckedAt,
+      confidence: confidence,
+    );
 
     final rows = <Widget>[];
     for (final key in _orderedKeys) {
@@ -312,31 +374,83 @@ class _CategoryEstimateList extends StatelessWidget {
       final range = CostRange.fromMap(Map<String, dynamic>.from(entry));
       if (range == null || range.max <= 0) continue;
       final cat = categoryOf(expenseCategories, key);
+      final isTransportRow = key == 'transport' && transportMap != null;
+
       rows.add(
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(cat.icon, size: 18, color: cat.color),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      cat.label,
-                      style: theme.textTheme.labelMedium,
+              Row(
+                children: [
+                  Icon(cat.icon, size: 18, color: cat.color),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          cat.label,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                        Text(
+                          isTransportRow
+                              ? 'Estimasi ${_rangeLabel(range)} ($ticketSource)'
+                              : 'Estimasi ${_rangeLabel(range)} (Perkiraan AI)',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
-                    Text(
-                      'Estimasi ${rupiah(range.min)} - ${rupiah(range.max)} (perkiraan AI)',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ],
+              ),
+              if (isTransportRow) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
                       ),
+                      onPressed: () => launchTicketSearch(
+                        context,
+                        mode: transportMode,
+                        originCity: originCity,
+                        destination: trip.destination,
+                        startDate: trip.startDate,
+                        endDate: trip.endDate,
+                      ),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: const Text('Cek harga'),
+                    ),
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: () => _editTicketOverride(
+                        context,
+                        estimate,
+                        transportOverride,
+                      ),
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Isi harga asli'),
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 6),
+                Text(
+                  'Harga tiket berubah dan biasanya naik mendekati tanggal berangkat.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

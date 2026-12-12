@@ -1,0 +1,86 @@
+{
+  "Jakarta->Raja Ampat": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Ubud & Bali": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Surakarta": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Taman Nasional Bromo": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Makassar": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Yogyakarta & Dieng": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Labuan Bajo": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Bandung": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Lombok & Gili": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Danau Toba": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Kyoto & Osaka": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Tokyo": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Seoul": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  },
+  "Jakarta->Interlaken": {
+    "perPersonMin": null,
+    "perPersonMax": null,
+    "mode": "pesawat",
+    "checkedAt": null
+  }
+}

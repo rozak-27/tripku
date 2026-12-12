@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:firebase_ai/firebase_ai.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
+import 'package:flutter/services.dart' show rootBundle;
 
 import '../data/destinations.dart';
 import '../models/trip_items.dart';
@@ -86,6 +87,20 @@ class AutoPlanActivity {
   }
 }
 
+class ReferenceTicketPrice {
+  const ReferenceTicketPrice({
+    required this.perPersonMin,
+    required this.perPersonMax,
+    required this.mode,
+    this.checkedAt,
+  });
+
+  final int perPersonMin;
+  final int perPersonMax;
+  final String mode;
+  final String? checkedAt;
+}
+
 class AutoPlanTransport {
   const AutoPlanTransport({
     required this.mode,
@@ -94,6 +109,9 @@ class AutoPlanTransport {
     required this.perPersonMax,
     required this.durationHoursOneWay,
     required this.note,
+    this.override,
+    this.referenceCheckedAt,
+    this.isReference = false,
   });
 
   final String mode;
@@ -102,18 +120,46 @@ class AutoPlanTransport {
   final int perPersonMax;
   final double durationHoursOneWay;
   final String note;
+  final TransportPriceOverride? override;
+  final String? referenceCheckedAt;
+  final bool isReference;
 
   CostRange get perPersonRange =>
       CostRange(min: perPersonMin, max: perPersonMax);
 
-  Map<String, dynamic> toMap() => {
-        'mode': mode,
-        'routeSummary': routeSummary,
-        'perPersonMin': perPersonMin,
-        'perPersonMax': perPersonMax,
-        'durationHoursOneWay': durationHoursOneWay,
-        'note': note,
-      };
+  AutoPlanTransport copyWith({
+    TransportPriceOverride? override,
+    bool clearOverride = false,
+    String? referenceCheckedAt,
+    bool? isReference,
+  }) =>
+      AutoPlanTransport(
+        mode: mode,
+        routeSummary: routeSummary,
+        perPersonMin: perPersonMin,
+        perPersonMax: perPersonMax,
+        durationHoursOneWay: durationHoursOneWay,
+        note: note,
+        override: clearOverride ? null : (override ?? this.override),
+        referenceCheckedAt: referenceCheckedAt ?? this.referenceCheckedAt,
+        isReference: isReference ?? this.isReference,
+      );
+
+  Map<String, dynamic> toMap({TransportPriceOverride? overrideValue}) {
+    final activeOverride = overrideValue ?? override;
+    return {
+      'mode': mode,
+      'routeSummary': routeSummary,
+      'perPersonMin': perPersonMin,
+      'perPersonMax': perPersonMax,
+      'durationHoursOneWay': durationHoursOneWay,
+      'note': note,
+      if (activeOverride != null) 'override': activeOverride.toMap(),
+      if (isReference) 'isReference': true,
+      if (referenceCheckedAt != null && referenceCheckedAt!.isNotEmpty)
+        'referenceCheckedAt': referenceCheckedAt,
+    };
+  }
 }
 
 class AutoPlanStayRate {
@@ -161,8 +207,11 @@ class AutoPlanResult {
   final List<String> checklist;
   final CostBreakdown costBreakdown;
 
-  /// Menghitung ulang estimasi bila pengguna menghapus kegiatan di pratinjau.
-  CostBreakdown recalculateCost(List<AutoPlanActivity> currentActivities) {
+  /// Menghitung ulang estimasi bila pengguna menghapus kegiatan atau mengisi harga tiket asli.
+  CostBreakdown recalculateCost(
+    List<AutoPlanActivity> currentActivities, {
+    TransportPriceOverride? transportOverride,
+  }) {
     return CostEstimator.calculate(
       CostEstimateInput(
         travelers: costBreakdown.travelers,
@@ -175,17 +224,24 @@ class AutoPlanResult {
         activityTicketsPerPerson: [
           for (final a in currentActivities) a.ticketRange,
         ],
+        transportOverride: transportOverride,
       ),
     );
   }
 
-  Map<String, dynamic> toEstimateMap({CostBreakdown? overrideBreakdown}) {
+  Map<String, dynamic> toEstimateMap({
+    CostBreakdown? overrideBreakdown,
+    TransportPriceOverride? transportOverride,
+    String? originCity,
+  }) {
     final cb = overrideBreakdown ?? costBreakdown;
     return {
       ...cb.toMap(),
+      if (originCity != null && originCity.trim().isNotEmpty)
+        'originCity': originCity.trim(),
       'confidence': confidence,
       'reason': reason,
-      'transport': transport.toMap(),
+      'transport': transport.toMap(overrideValue: transportOverride),
       'stayPerRoomNight': stayPerRoomNight.toMap(),
       'mealPerPersonPerDay': mealPerPersonPerDay.toMap(),
       'localTransportPerDayPerGroup': localTransportPerDayPerGroup.toMap(),
@@ -229,16 +285,129 @@ class AutoPlanService {
     return false;
   }
 
-  /// URL beranda situs pencarian tiket sesuai moda (tanpa mengarang deep link).
-  static Uri bookingHomepageForMode(String mode) {
+  static String _isoDate(DateTime d) {
+    final y = d.year.toString().padLeft(4, '0');
+    final m = d.month.toString().padLeft(2, '0');
+    final day = d.day.toString().padLeft(2, '0');
+    return '$y-$m-$day';
+  }
+
+  static bool _isFlightMode(String mode) {
     final m = mode.toLowerCase();
-    if (m.contains('kereta') && !m.contains('pesawat')) {
-      return Uri.parse('https://www.kai.id');
+    return m.contains('pesawat') ||
+        m.contains('flight') ||
+        m.contains('udara') ||
+        m.contains('penerbangan');
+  }
+
+  /// Tautan cek harga tiket PP tanpa API berbayar:
+  /// - Pesawat: Google Travel Flights dengan nama kota dan tanggal YYYY-MM-DD.
+  /// - Moda lain: pencarian Google "tiket {moda} {kotaAsal} ke {kotaTujuan} {tanggal}".
+  static Uri ticketSearchUri({
+    required String mode,
+    required String originCity,
+    required String destination,
+    required DateTime startDate,
+    required DateTime endDate,
+  }) {
+    final origin = originCity.trim().isNotEmpty ? originCity.trim() : 'Jakarta';
+    final dest = destination.trim();
+    if (_isFlightMode(mode)) {
+      final q =
+          'Flights%20from%20${Uri.encodeComponent(origin)}%20to%20${Uri.encodeComponent(dest)}%20on%20${_isoDate(startDate)}%20through%20${_isoDate(endDate)}';
+      return Uri.parse('https://www.google.com/travel/flights?q=$q');
     }
-    if (m.contains('feri') || m.contains('kapal')) {
-      return Uri.parse('https://www.ferizy.com');
+    final cleanMode = mode.trim().isNotEmpty ? mode.trim() : 'transportasi';
+    final query =
+        'tiket $cleanMode $origin ke $dest ${fmtRange(startDate, endDate)}';
+    return Uri.https('www.google.com', '/search', {'q': query});
+  }
+
+  /// Tepat satu dari tiga label sumber angka tiket PP:
+  /// 1. "Harga dari kamu - {tanggal}" (override)
+  /// 2. "Acuan - dicek {tanggal}" (dari assets/reference_prices.json)
+  /// 3. "Perkiraan AI" (atau "Perkiraan kasar" bila confidence == "rendah")
+  static String ticketSourceLabel({
+    required TransportPriceOverride? override,
+    required bool isReference,
+    required String? referenceCheckedAt,
+    required String confidence,
+  }) {
+    if (override != null) {
+      return 'Harga dari kamu - ${fmtDate(override.enteredAt)}';
     }
-    return Uri.parse('https://www.traveloka.com');
+    if (isReference) {
+      final rawChecked = referenceCheckedAt?.trim() ?? '';
+      if (rawChecked.isNotEmpty) {
+        final parsed = DateTime.tryParse(rawChecked);
+        final formatted = parsed != null ? fmtDate(parsed) : rawChecked;
+        return 'Acuan - dicek $formatted';
+      }
+      return 'Acuan';
+    }
+    if (confidence.toLowerCase() == 'rendah') {
+      return 'Perkiraan kasar';
+    }
+    return 'Perkiraan AI';
+  }
+
+  static ReferenceTicketPrice? parseReferencePriceFromJson(
+    String rawJson, {
+    required String originCity,
+    required String destination,
+  }) {
+    if (rawJson.trim().isEmpty) return null;
+    final dynamic decoded = jsonDecode(rawJson);
+    if (decoded is! Map) return null;
+
+    final origNorm = originCity.trim().toLowerCase();
+    final destNorm = destination.trim().toLowerCase();
+    final catalogMatch = findDestinationByText(destination);
+    final catalogNorm = catalogMatch?.name.trim().toLowerCase();
+
+    for (final entry in decoded.entries) {
+      final key = entry.key.toString();
+      final parts = key.split('->');
+      if (parts.length != 2) continue;
+      final kOrig = parts[0].trim().toLowerCase();
+      final kDest = parts[1].trim().toLowerCase();
+      final destMatches =
+          kDest == destNorm || (catalogNorm != null && kDest == catalogNorm);
+      if (kOrig != origNorm || !destMatches) continue;
+
+      final val = entry.value;
+      if (val is! Map) return null;
+      final minVal = (val['perPersonMin'] as num?)?.round();
+      final maxVal = (val['perPersonMax'] as num?)?.round();
+      if (minVal == null || maxVal == null || minVal <= 0 || maxVal < minVal) {
+        return null;
+      }
+      final mode = (val['mode'] as String? ?? 'pesawat').trim();
+      final checkedAt = (val['checkedAt'] as String?)?.trim();
+      return ReferenceTicketPrice(
+        perPersonMin: minVal,
+        perPersonMax: maxVal,
+        mode: mode.isEmpty ? 'pesawat' : mode,
+        checkedAt: checkedAt,
+      );
+    }
+    return null;
+  }
+
+  static Future<ReferenceTicketPrice?> loadReferencePrice({
+    required String originCity,
+    required String destination,
+  }) async {
+    try {
+      final raw = await rootBundle.loadString('assets/reference_prices.json');
+      return parseReferencePriceFromJson(
+        raw,
+        originCity: originCity,
+        destination: destination,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   static String iconKeyForDestination(String destinationText) {
@@ -350,12 +519,12 @@ Kamu adalah penyusun rencana perjalanan berbahasa Indonesia yang faktual, ringka
 Patuhi seluruh aturan berikut:
 1. $catalogRule
 2. Semua uang dalam IDR sebagai rentang min-max bilangan bulat positif (min > 0, min <= max, max <= 10 x min). Untuk tiket kegiatan yang benar-benar gratis, isi 0 dan 0.
-3. transport.perPersonMin dan transport.perPersonMax adalah perkiraan biaya pulang-pergi per orang dari kota asal ke destinasi, termasuk perjalanan darat sambungan bila diperlukan, dengan moda sesuai level biaya ($budgetLevel: Hemat pakai ekonomi/kereta/bus; Mewah pakai kelas lebih tinggi bila tersedia).
+3. transport.perPersonMin dan transport.perPersonMax adalah perkiraan biaya pulang-pergi per orang dari kota asal ke destinasi, termasuk perjalanan darat sambungan bila diperlukan, dengan moda sesuai level biaya ($budgetLevel: Hemat pakai ekonomi/kereta/bus; Mewah pakai kelas lebih tinggi bila tersedia). Berikan rentang yang realistis dan cukup lebar; naikkan sekitar 20 sampai 30 persen bila rentang tanggal mencakup akhir pekan. Tulis di transport.note bahwa angka hanya perkiraan.
 4. Jumlah hari pada days WAJIB tepat $days hari (day bernomor urut 1 sampai $days).
 5. Jumlah kegiatan setiap hari sesuai tempo $tempo: $tempoRule.
 6. Jadwal dalam satu hari TIDAK BOLEH tumpang tindih. Beri jeda travelMinFromPrevious yang wajar (0 untuk kegiatan pertama setiap hari). Format startTime WAJIB HH:mm 24 jam.
 7. category WAJIB salah satu dari: ${validCategories.join(', ')}.
-8. Jangan mengarang biaya pasti atau jam buka pasti. Semua angka hanyalah perkiraan. Jika tidak yakin, perlebar rentangnya dan set confidence "rendah". Nilai confidence hanya boleh "rendah" atau "sedang".
+8. Jangan mengarang biaya pasti atau jam buka pasti. Semua angka hanyalah perkiraan. Jika tidak yakin atau rute tidak umum, perlebar rentangnya dan set confidence "rendah". Nilai confidence hanya boleh "rendah" atau "sedang" (tidak boleh "tinggi").
 9. Sertakan 6 sampai 12 item checklist relevan dengan destinasi dan durasi.
 ''';
   }
@@ -374,6 +543,7 @@ Patuhi seluruh aturan berikut:
     required String budgetLevel,
     required List<String> interests,
     required bool includesWeekend,
+    ReferenceTicketPrice? referencePrice,
   }) {
     final buffer = StringBuffer()
       ..writeln('Susun rencana perjalanan untuk:')
@@ -387,6 +557,15 @@ Patuhi seluruh aturan berikut:
 
     if (interests.isNotEmpty) {
       buffer.writeln('- Minat: ${interests.join(', ')}');
+    }
+
+    if (referencePrice != null) {
+      buffer.writeln(
+        '- Fakta acuan tiket PP (${referencePrice.mode}): '
+        'perPersonMin = ${referencePrice.perPersonMin}, '
+        'perPersonMax = ${referencePrice.perPersonMax} IDR. '
+        'Gunakan rentang ini apa adanya untuk tiket PP.',
+      );
     }
 
     if (surpriseMe) {
@@ -423,6 +602,7 @@ Patuhi seluruh aturan berikut:
     required int travelers,
     required String tempo,
     bool requireCatalogDestination = false,
+    ReferenceTicketPrice? referencePrice,
   }) {
     final dynamic decoded = jsonDecode(rawJson);
     if (decoded is! Map<String, dynamic>) {
@@ -462,8 +642,8 @@ Patuhi seluruh aturan berikut:
     if (mode.isEmpty || routeSummary.isEmpty) {
       throw const FormatException('Moda atau rute transport kosong.');
     }
-    final trMin = _reqInt(tr, 'perPersonMin');
-    final trMax = _reqInt(tr, 'perPersonMax');
+    final trMin = referencePrice?.perPersonMin ?? _reqInt(tr, 'perPersonMin');
+    final trMax = referencePrice?.perPersonMax ?? _reqInt(tr, 'perPersonMax');
     CostEstimator.validatePositiveRange(
       'transport',
       CostRange(min: trMin, max: trMax),
@@ -479,6 +659,8 @@ Patuhi seluruh aturan berikut:
       perPersonMax: trMax,
       durationHoursOneWay: durationHours,
       note: (tr['note'] as String? ?? '').trim(),
+      isReference: referencePrice != null,
+      referenceCheckedAt: referencePrice?.checkedAt,
     );
 
     // 2. Validasi stayPerRoomNight, mealPerPersonPerDay, localTransportPerDayPerGroup
@@ -757,6 +939,13 @@ Patuhi seluruh aturan berikut:
       ),
     );
 
+    final referencePrice = surpriseMe
+        ? null
+        : await loadReferencePrice(
+            originCity: originCity,
+            destination: destination,
+          );
+
     final basePrompt = _userPrompt(
       destination: destination,
       surpriseMe: surpriseMe,
@@ -771,6 +960,7 @@ Patuhi seluruh aturan berikut:
       budgetLevel: budgetLevel,
       interests: interests,
       includesWeekend: includesWeekend,
+      referencePrice: referencePrice,
     );
 
     String? lastValidationError;
@@ -806,6 +996,7 @@ Patuhi seluruh aturan berikut:
           travelers: safeTravelers,
           tempo: tempo,
           requireCatalogDestination: surpriseMe,
+          referencePrice: referencePrice,
         );
         await repo.incrementAiDailyQuota(usedQuota);
         return parsed;
